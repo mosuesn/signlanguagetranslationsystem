@@ -50,7 +50,7 @@ except ModuleNotFoundError as e:
 # ---------------- settings you can change ----------------
 MODEL_PATH = Path("models/sign_model.pt")
 DISPLAY = "sentence"        # "sentence" = build up a sentence, "word" = only the latest word (S switches)
-CONFIDENCE = 0.70           # how sure the model must be before a word is added (0-1)
+CONFIDENCE = 0.61           # how sure the model must be before a word is added (0-1)
 HOLD_SECONDS = 0.2          # ...and for how long the same word must stay on top
 RELEASE_SECONDS = 0.6       # unsure for this long = the sign is over (the same word can come again)
 MIN_HAND_RATIO = 0.3        # fewer hands than this in the last 2 s = not signing
