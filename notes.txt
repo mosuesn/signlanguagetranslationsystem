@@ -1,3 +1,4 @@
 100000 is similar to 10, only show if a single digit number is placed before.
 only show 100, 1000, 10000 and 1000000 if number is placed before. same way.
 10 is a movement
+hello and sorry very similar careful

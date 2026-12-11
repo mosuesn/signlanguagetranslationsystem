@@ -22,6 +22,10 @@ Number rules (from notes.txt), switch off with NUMBER_RULES = False:
     100000 only right after a single digit 1-9, otherwise it is taken as 10 (they look alike).
     A number followed by one of these is shown combined: 3 + 100 -> 300.
 
+Look-alike signs (PREFER below): hello (สวัสดี) and sorry (ขอโทษ) look very alike (notes.txt).
+When the model gives BOTH at least PREFER's threshold, it is taken as hello: sorry's share is
+added to hello's. Sorry is still recognised when hello stays below the threshold.
+
 Controls (click the window first):
     BACKSPACE or X   remove the last word        C   clear the sentence
     S                sentence / single word       T   show / hide the top guesses
@@ -58,6 +62,9 @@ SENTENCE_WORDS = 12         # how many words to keep in the sentence
 NUMBER_RULES = True         # the number rules from notes.txt (see top of this file)
 NUMBER_GAP = 4.0            # seconds: how soon after a number a 100/1000/... must come
 TOP_N = 3                   # top guesses shown on screen
+PREFER = [                  # (wins, loses, threshold): if both are at least threshold, it is taken as `wins`
+    ("สวัสดี", "ขอโทษ", 0.25),  # hello over sorry; real sorry clips give hello at most ~18%
+]
 # ---------------------------------------------------------
 
 MULTIPLIERS = {"100", "1000", "10000", "100000", "1000000"}
@@ -76,6 +83,17 @@ def text_width(text, scale):
 
 def fmt_number(n):
     return f"{n:,}"
+
+
+def apply_preferences(probs, labels):
+    """PREFER: when both look-alike words are likely enough, move the loser's share to the winner."""
+    for wins, loses, threshold in PREFER:
+        if wins in labels and loses in labels:
+            w, l = labels.index(wins), labels.index(loses)
+            if probs[w] >= threshold and probs[l] >= threshold:
+                probs[w] += probs[l]
+                probs[l] = 0.0
+    return probs
 
 
 class Sentence:
@@ -195,7 +213,7 @@ def main():
                 probs, candidate, blocked, status = None, None, None, "No hands - waiting for a sign"
             else:
                 clip = resample_clip([b[1] for b in buffer], [b[0] for b in buffer])
-                probs = predict(model, clip)
+                probs = apply_preferences(predict(model, clip), labels)
                 best = int(np.argmax(probs))
                 word, p = labels[best], float(probs[best])
                 if is_transition_class(word):          # resting / between signs
