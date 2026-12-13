@@ -1,0 +1,18 @@
+# Recorded clips stay on your own computer (back them up yourself)
+data/
+deleted_clips/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Videos used with extract_video.py
+*.mp4
+*.mov
+*.avi
+
+# Excel lock files and local settings
+~$*.xlsx
+.claude/settings.local.json

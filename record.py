@@ -54,7 +54,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, features
 
 # ---------------- settings you can change ----------------
-CAMERA_INDEX = 1            # which camera to use: 0 = first, 1 = second, 2 = third...
+CAMERA_INDEX = 1          # which camera to use: 0 = first, 1 = second, 2 = third...
 RECORD_SECONDS = 2.0        # how long each clip records, in real seconds
 FRAMES_PER_CLIP = 60        # each clip is saved as this many frames (30 per second for 2 s)
 COUNTDOWN_SECONDS = 1.2     # whole 3-2-1 countdown before a movement clip (0.4 s per number)

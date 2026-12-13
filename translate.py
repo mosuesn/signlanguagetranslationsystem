@@ -54,7 +54,7 @@ except ModuleNotFoundError as e:
 # ---------------- settings you can change ----------------
 MODEL_PATH = Path("models/sign_model.pt")
 DISPLAY = "sentence"        # "sentence" = build up a sentence, "word" = only the latest word (S switches)
-CONFIDENCE = 0.61           # how sure the model must be before a word is added (0-1)
+CONFIDENCE = 0.30           # how sure the model must be before a word is added (0-1)
 HOLD_SECONDS = 0.2          # ...and for how long the same word must stay on top
 RELEASE_SECONDS = 0.6       # unsure for this long = the sign is over (the same word can come again)
 MIN_HAND_RATIO = 0.3        # fewer hands than this in the last 2 s = not signing
@@ -62,6 +62,11 @@ SENTENCE_WORDS = 12         # how many words to keep in the sentence
 NUMBER_RULES = True         # the number rules from notes.txt (see top of this file)
 NUMBER_GAP = 4.0            # seconds: how soon after a number a 100/1000/... must come
 TOP_N = 3                   # top guesses shown on screen
+# speed (low FPS = lag): MediaPipe is the slow part, the sign model itself takes ~8 ms
+CAMERA_FPS = 30             # frames per second asked from the camera (the video can't be faster; 60 needs a 60 FPS webcam)
+TRACK_WIDTH = 480           # MediaPipe tracks a smaller copy of the picture (same shape); 320 = faster, 0 = full size
+POSE_MODEL = 0              # MediaPipe body model: 0 = lite (fastest), 1 = full (what record.py uses), 2 = heavy
+PREDICT_EVERY = 2           # ask the sign model every Nth tracked frame (1 = every frame)
 PREFER = [                  # (wins, loses, threshold): if both are at least threshold, it is taken as `wins`
     ("สวัสดี", "ขอโทษ", 0.25),  # hello over sorry; real sorry clips give hello at most ~18%
 ]
@@ -142,7 +147,42 @@ def fit_line(words, scale, max_width):
     return ("... " if len(shown) < len(words) else "") + " ".join(shown)
 
 
-def main():
+def make_holistic():
+    return mp_holistic.Holistic(model_complexity=POSE_MODEL, min_detection_confidence=0.5,
+                                min_tracking_confidence=0.5)
+
+
+def track_frame(holistic, frame, track_size):
+    """MediaPipe on a smaller copy of the frame (its points are 0-1, so the size doesn't change them)."""
+    small = cv2.resize(frame, track_size, interpolation=cv2.INTER_AREA) if track_size else frame
+    return holistic.process(cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+
+
+class DirectSource:
+    """Camera, then MediaPipe, one after the other: every frame waits for its tracking, so the
+    video is only as fast as MediaPipe (~20 FPS). translate_fast.py runs them side by side."""
+    tracking_fps = None
+
+    def __init__(self, cap, track_size):
+        self.cap, self.track_size = cap, track_size
+
+    def __enter__(self):
+        self.holistic = make_holistic()
+        return self
+
+    def __exit__(self, *exc):
+        self.holistic.close()
+
+    def read(self):
+        """(mirrored frame, or None if the camera stopped; [(time, MediaPipe results), ...] since the last read)."""
+        ok, frame = self.cap.read()
+        if not ok:
+            return None, []
+        frame = cv2.flip(frame, 1)  # mirrored, exactly like record.py
+        return frame, [(time.time(), track_frame(self.holistic, frame, self.track_size))]
+
+
+def main(source_type=DirectSource):
     global CONFIDENCE
     parser = argparse.ArgumentParser(description="Live sign language translator.")
     parser.add_argument("--model", type=Path, default=MODEL_PATH, help="model file (default models/sign_model.pt)")
@@ -163,10 +203,15 @@ def main():
     torch.set_num_threads(2)
 
     cap = cv2.VideoCapture(CAMERA_INDEX)
-    cap.set(cv2.CAP_PROP_FPS, 30)
+    cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
     if not cap.isOpened():
         print(f"Could not open camera {CAMERA_INDEX}. Change CAMERA_INDEX at the top of record.py.")
         return
+    cam_w, cam_h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    track_size = (TRACK_WIDTH, round(cam_h * TRACK_WIDTH / cam_w)) if 0 < TRACK_WIDTH < cam_w else None
+    print(f"Camera {cam_w}x{cam_h} at {cap.get(cv2.CAP_PROP_FPS):.0f} FPS, tracking at "
+          f"{'%dx%d' % track_size if track_size else 'full size'}, body model {POSE_MODEL}, "
+          f"sign model every {PREDICT_EVERY} tracked frame(s).")
     print("Click the video window. S switches sentence / single word, X removes a word, C clears, Q quits.")
 
     buffer = deque()                  # (time, features, has_hand) for the last RECORD_SECONDS
@@ -178,28 +223,31 @@ def main():
     flash, flash_until = "", 0.0      # word just added, shown big for a moment
     paused, show_top, display = False, True, DISPLAY
     fps, last_frame = 0.0, 0.0
+    results = None                    # latest MediaPipe results, drawn on the video
+    since_predict = 0                 # tracked frames since the sign model was last asked
 
-    with mp_holistic.Holistic(min_detection_confidence=0.5, min_tracking_confidence=0.5) as holistic:
+    with source_type(cap, track_size) as source:
         while True:
-            ok, frame = cap.read()
-            if not ok:
+            frame, tracked = source.read()
+            if frame is None:
                 print("Camera stopped giving frames.")
                 break
-            frame = cv2.flip(frame, 1)  # mirrored, exactly like record.py
-            results = holistic.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            features, has_hand = extract_features(results)
             now = time.time()
             if last_frame:
                 current = 1.0 / max(now - last_frame, 1e-6)
                 fps = current if fps == 0 else 0.9 * fps + 0.1 * current
             last_frame = now
 
-            mp_draw.draw_landmarks(frame, results.pose_landmarks, mp_holistic.POSE_CONNECTIONS)
-            mp_draw.draw_landmarks(frame, results.left_hand_landmarks, mp_holistic.HAND_CONNECTIONS)
-            mp_draw.draw_landmarks(frame, results.right_hand_landmarks, mp_holistic.HAND_CONNECTIONS)
+            for t, results in tracked:
+                features, has_hand = extract_features(results)
+                buffer.append((t, features, has_hand))
+            since_predict += len(tracked)
+            if results is not None:
+                mp_draw.draw_landmarks(frame, results.pose_landmarks, mp_holistic.POSE_CONNECTIONS)
+                mp_draw.draw_landmarks(frame, results.left_hand_landmarks, mp_holistic.HAND_CONNECTIONS)
+                mp_draw.draw_landmarks(frame, results.right_hand_landmarks, mp_holistic.HAND_CONNECTIONS)
 
             # ---- keep the last 2 s and ask the model ----
-            buffer.append((now, features, has_hand))
             while buffer and now - buffer[0][0] > RECORD_SECONDS:
                 buffer.popleft()
             full = len(buffer) > 1 and now - buffer[0][0] >= 0.9 * RECORD_SECONDS
@@ -212,8 +260,10 @@ def main():
             elif hands < MIN_HAND_RATIO:
                 probs, candidate, blocked, status = None, None, None, "No hands - waiting for a sign"
             else:
-                clip = resample_clip([b[1] for b in buffer], [b[0] for b in buffer])
-                probs = apply_preferences(predict(model, clip), labels)
+                if probs is None or since_predict >= PREDICT_EVERY:  # in between, keep the last guess
+                    since_predict = 0
+                    clip = resample_clip([b[1] for b in buffer], [b[0] for b in buffer])
+                    probs = apply_preferences(predict(model, clip), labels)
                 best = int(np.argmax(probs))
                 word, p = labels[best], float(probs[best])
                 if is_transition_class(word):          # resting / between signs
@@ -270,6 +320,8 @@ def main():
                      (200, 200, 200))
             if fps:
                 put_text(frame, f"{fps:.0f} FPS", (W - 75, 25), 0.5)
+            if source.tracking_fps:
+                put_text(frame, f"track {source.tracking_fps:.0f}", (W - 85, 45), 0.45, (200, 200, 200))
 
             cv2.imshow(WINDOW, frame)
             key = cv2.waitKey(1) & 0xFF
