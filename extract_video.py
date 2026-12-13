@@ -17,6 +17,8 @@ How the video is made to match your webcam clips:
     main hand is in record.py (usually: signer's right hand on the right).
   * The sign you mark is resampled to 30 fps. If it is shorter than the clip length it is
     centred and padded by holding the first/last frame; if it is longer it is sped up to fit.
+  * Next to each clip it saves <clip>.source.json (which video and which part), so
+    augment_video.py can later make many scenario versions of it.
 
 Controls (click the video window first; switch your keyboard to English):
     SPACE  play / pause            A / D  back / forward 1 frame
@@ -29,6 +31,7 @@ Controls (click the video window first; switch your keyboard to English):
     Q / ESC  quit
 """
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -125,6 +128,18 @@ def make_clip(feats, hands, video_fps):
     frames = [feats[i] for i in picks]
     hand_frames = sum(hands[i] for i in picks)
     return frames, hand_frames, note
+
+
+def source_path(clip_path):
+    """data/<word>/<clip>.npy -> data/<word>/<clip>.source.json"""
+    return Path(clip_path).with_suffix(".source.json")
+
+
+def save_source(clip_path, video_path, start, end, fps, mirror, word, uses_body):
+    """Remember which video and which frames a clip came from, for augment_video.py."""
+    info = {"video": str(Path(video_path).resolve()), "start_frame": int(start), "end_frame": int(end),
+            "fps": float(fps), "mirror": bool(mirror), "word": word, "uses_body": bool(uses_body)}
+    source_path(clip_path).write_text(json.dumps(info, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def ask_clip_word(last_word, last_uses_body):
@@ -291,6 +306,7 @@ def main():
                 if saved_stack:
                     last = saved_stack.pop()
                     last.unlink(missing_ok=True)
+                    source_path(last).unlink(missing_ok=True)
                     say(f"Deleted {last.name}")
                 else:
                     say("Nothing to undo this session.")
@@ -317,6 +333,7 @@ def main():
                 saved, msg = save_clip(word, uses_body, "video", frames, hand_frames)
                 last_word, last_uses_body = word, uses_body
                 if saved:
+                    save_source(saved, path, start, end, fps, mirror, word, uses_body)
                     saved_stack.append(saved)
                     start = end = None
                     say(f"{msg} ({note}). '{word}' now has {clip_count(word)} clips.", 5)
